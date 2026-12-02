@@ -25,7 +25,9 @@ use std::{env, str::FromStr};
 use strum::EnumIter;
 use tl::{parse, ParserOptions};
 
-use crate::new_entab::{CLIENT, TOKEN};
+use crate::new_entab::{
+    CircularDtlResponse, CircularInput, CircularReq, RawCircularDtl, State, CLIENT, TOKEN,
+};
 
 const ATTACHMENT_BASE: &str = "https://<confirm-me>/";
 
@@ -42,15 +44,15 @@ struct AssignmentDtlReq<'a> {
 
 lazy_static! {
     static ref SESSION_ID_STAT: String = env::var("ENTAB_SESSION_ID")
-        .context("Missing ENTAB_SESSION_ID")
-        .unwrap();
+        //.context("Missing ENTAB_SESSION_ID")
+        .unwrap_or_default();
     static ref REQUEST_VERIFICATION_TOKEN_STAT: String =
         env::var("ENTAB_REQUEST_VERIFICATION_TOKEN")
-            .context("Missing ENTAB_REQUEST_VERIFICATION_TOKEN")
-            .unwrap();
+            //.context("Missing ENTAB_REQUEST_VERIFICATION_TOKEN")
+            .unwrap_or_default();
     static ref ASPXAUTH_STAT: String = env::var("ENTAB_ASPXAUTH")
-        .context("Missing ENTAB_ASPXAUTH")
-        .unwrap();
+        // .context("Missing ENTAB_ASPXAUTH")
+        .unwrap_or_default();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -62,7 +64,7 @@ pub struct Assignment {
     pub s_no: String,
 }
 
-pub async fn get_circular() -> Result<Vec<Assignment>> {
+pub async fn _get_circular() -> Result<Vec<Assignment>> {
     let SESSION_ID: String = SESSION_ID_STAT.clone();
     let REQUEST_VERIFICATION_TOKEN: String = REQUEST_VERIFICATION_TOKEN_STAT.clone();
     let ASPXAUTH: String = ASPXAUTH_STAT.clone();
@@ -165,50 +167,99 @@ impl Assignment {
             self.s_no, self.id, self.date, self.type_, self.name
         )
     }
-    pub async fn get_details(&self) -> Result<String> {
+    pub async fn get_details(&self, type_: AssignmentType) -> Result<String> {
         let tok = TOKEN.get().context("TOKEN not initialized")?;
-
-        #[derive(Serialize)]
-        #[allow(non_snake_case)]
-        struct Req<'a> {
-            UniqueID: i64,
-            Device: bool,
-            Key: &'a str,
-        }
-
-        #[derive(Deserialize)]
-        struct Resp {
-            #[serde(rename = "objAssignment")]
-            obj: Obj,
-        }
-        #[derive(Deserialize)]
-        struct Obj {
-            description: String,
-        }
-
         let client = CLIENT.get().context("CLIENT not initialized")?;
+        match type_ {
+            AssignmentType::Homework => {
+                #[derive(Serialize)]
+                #[allow(non_snake_case)]
+                struct Req<'a> {
+                    UniqueID: i64,
+                    Device: bool,
+                    Key: &'a str,
+                }
 
-        let resp: Resp = client
-            .post("https://prodapi.entab.org/api/SchoolOnline/GetAssignmentsDtl")
-            .bearer_auth(&tok.token)
-            .header("SchoolCode", "LVISGH")
-            .header(header::ORIGIN, "https://entab.online")
-            .header(header::REFERER, "https://entab.online/")
-            .header("Sec-Fetch-Dest", "empty")
-            .header("Sec-Fetch-Mode", "cors")
-            .header("Sec-Fetch-Site", "cross-site")
-            .json(&Req {
-                UniqueID: self.id.parse()?,
-                Device: false,
-                Key: &tok.key,
-            })
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+                #[derive(Deserialize)]
+                struct Resp {
+                    #[serde(rename = "objAssignment")]
+                    obj: Obj,
+                }
+                #[derive(Deserialize)]
+                struct Obj {
+                    description: String,
+                }
 
-        Ok(resp.obj.description)
+                let resp: Resp = client
+                    .post("https://prodapi.entab.org/api/SchoolOnline/GetAssignmentsDtl")
+                    .bearer_auth(&tok.token)
+                    .header("SchoolCode", "LVISGH")
+                    .header(header::ORIGIN, "https://entab.online")
+                    .header(header::REFERER, "https://entab.online/")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .json(&Req {
+                        UniqueID: self.id.parse()?,
+                        Device: false,
+                        Key: &tok.key,
+                    })
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+
+                Ok(resp.obj.description)
+            }
+            AssignmentType::Circular => {
+                let tok = TOKEN.get().context("TOKEN not initialized")?;
+
+                let body = CircularReq {
+                    flag: "GetCircularDetailsStudent", // was my guessed "GetCircularDtl"
+                    contentID: self.id.parse()?,
+                    cnType: "",
+                    seType: "",
+                    inputJson: CircularInput {
+                        title: "",
+                        description: "",
+                        cDate: "",
+                        dueDate: "",
+                        isCategorey: -1,
+                        detailValueID: "",
+                    },
+                    Device: false,
+                    Key: &tok.key,
+                };
+
+                let text = client
+                    .post("https://prodapi.entab.org/api/ParentPortal/GetPostCircular")
+                    .bearer_auth(&tok.token)
+                    .header("SchoolCode", "LVISGH")
+                    .header(header::ORIGIN, "https://entab.online")
+                    .header(header::REFERER, "https://entab.online/")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .json(&body)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?;
+
+                let resp: CircularDtlResponse = serde_json::from_str(&text)?;
+
+                let s = resp
+                    .class_details
+                    .context(format!("circular detail missing: {text}"))?;
+                let mut arr: Vec<RawCircularDtl> =
+                    serde_json::from_str(&s).context("parsing circular detail")?;
+                arr.pop()
+                    .map(|c| c.description)
+                    .context("circular detail empty")
+            }
+        }
     }
 
     pub async fn get_attachments(&self) -> Result<Vec<Attachment>> {
@@ -263,13 +314,14 @@ pub struct App {
     window_size: usize,
     mode: Modes,
     assignment_filter: String,
+    reqwest_state: State,
 }
 
 impl App {
-    pub async fn new(type_: AssignmentType) -> Self {
+    pub async fn new(type_: AssignmentType, reqwest_state: State) -> Self {
         let assignments = match type_ {
-            AssignmentType::Circular => get_circular().await.unwrap(),
-            AssignmentType::Homework => homework::get_hw().await.unwrap(),
+            AssignmentType::Circular => reqwest_state.get_circular().await.unwrap(),
+            AssignmentType::Homework => reqwest_state.get_hw().await.unwrap(),
         };
         let assignments = assignments
             .into_iter()
@@ -285,6 +337,7 @@ impl App {
         let (_, window_size) = terminal::size().unwrap();
         Self {
             assignments,
+            reqwest_state,
             selected_assignment,
             assignment_type: type_,
             window_start: 0,
@@ -488,7 +541,10 @@ impl App {
                         ..
                     } => {
                         if let Some(selected_assignment) = self.get_selected_assignment() {
-                            let details = selected_assignment.get_details().await.unwrap();
+                            let details = selected_assignment
+                                .get_details(self.assignment_type)
+                                .await
+                                .unwrap();
                             stdout().execute(LeaveAlternateScreen)?;
                             stdout().execute(Clear(ClearType::All))?;
                             stdout().execute(Print("\r\n"))?;

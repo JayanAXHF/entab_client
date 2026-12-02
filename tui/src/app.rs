@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use client_core::AssignmentType;
+use client_core::{AssignmentType, new_entab::State};
 use color_eyre::Result;
 use crossterm::event::KeyEvent;
 use ratatui::prelude::Rect;
@@ -29,6 +29,7 @@ pub struct App {
     action_tx: mpsc::UnboundedSender<Action>,
     action_rx: mpsc::UnboundedReceiver<Action>,
     assignment_type: AssignmentType,
+    reqwest_state: State,
 }
 
 #[derive(
@@ -42,9 +43,10 @@ pub enum Mode {
 }
 
 impl App {
-    pub fn new(tick_rate: f64, frame_rate: f64) -> Result<Self> {
+    pub fn new(tick_rate: f64, frame_rate: f64, reqwest_state: State) -> Result<Self> {
         let (action_tx, action_rx) = mpsc::unbounded_channel();
         Ok(Self {
+            reqwest_state,
             tick_rate,
             frame_rate,
             components: vec![

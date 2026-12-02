@@ -1,4 +1,6 @@
 use clap::Parser;
+use client_core::login::{Login, LoginOutput};
+use client_core::new_entab::{State, CLIENT, TOKEN};
 use client_core::{login, AssignmentType};
 use crossterm::cursor::SavePosition;
 use crossterm::ExecutableCommand;
@@ -25,15 +27,22 @@ struct Args {
 async fn main() -> anyhow::Result<()> {
     let _cleanup = client_core::Cleanup;
     let args = Args::parse();
-    if args.login {
-        login::Login::login(args.store_credentials, args.fetch_credentials).await?;
-    }
+    let _ = login::VERSION.set(login::Version::New);
+    let LoginOutput::New(client, token) = Login::login(false, true).await? else {
+        unreachable!()
+    };
+
+    let _ = TOKEN.set(token.clone());
+
+    let _ = CLIENT.set(client.clone());
+
+    let state = State::new(client, token);
 
     stdout().execute(SavePosition)?;
     tracing_subscriber::fmt()
         .map_fmt_fields(|f| f.debug_alt())
         .init();
-    let mut app = client_core::App::new(args.type_).await;
+    let mut app = client_core::App::new(args.type_, state).await;
     app.run().await?;
     Ok(())
 }

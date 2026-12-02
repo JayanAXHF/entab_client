@@ -1,7 +1,10 @@
 use clap::{CommandFactory, Parser};
 use cli::Cli;
-use client_core::login;
-use color_eyre::Result;
+use client_core::{
+    login::{self, Login, LoginOutput},
+    new_entab::{CLIENT, State, TOKEN},
+};
+use color_eyre::{Result, eyre::eyre};
 use std::io;
 
 use crate::app::App;
@@ -32,12 +35,20 @@ async fn main() -> Result<()> {
         }
     }
 
-    if args.login {
-        login::Login::login(args.store_credentials, args.fetch_credentials)
-            .await
-            .expect("Failed to login");
-    }
-    let mut app = App::new(args.tick_rate, args.frame_rate)?;
+    let _ = login::VERSION.set(login::Version::New);
+    let LoginOutput::New(client, token) = Login::login(false, true)
+        .await
+        .map_err(|e| eyre!(Box::<dyn std::error::Error + Send + Sync>::from(e)))?
+    else {
+        unreachable!()
+    };
+
+    let _ = TOKEN.set(token.clone());
+
+    let _ = CLIENT.set(client.clone());
+
+    let state = State::new(client, token);
+    let mut app = App::new(args.tick_rate, args.frame_rate, state)?;
     app.run().await?;
     Ok(())
 }

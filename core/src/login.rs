@@ -98,7 +98,7 @@ pub struct LoginResponse {
     pub bus_stop_dd: Option<Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StrToken {
     #[serde(rename = "Token")]
     pub token: String,
