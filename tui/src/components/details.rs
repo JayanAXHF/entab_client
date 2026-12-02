@@ -90,8 +90,7 @@ impl Component for Details {
             KeyCode::Char('b') | KeyCode::PageUp => self.scrollview_state.scroll_page_up(),
             KeyCode::Char('d') => {
                 if let Some(assignment) = &self.assignment {
-                    let attachments =
-                        futures::executor::block_on(assignment.get_attachments(assignment));
+                    let attachments = futures::executor::block_on(assignment.get_attachments());
                     if let Ok(attachments) = attachments {
                         self.command_tx
                             .clone()
