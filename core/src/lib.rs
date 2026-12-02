@@ -209,8 +209,7 @@ impl Assignment {
                     .error_for_status()?
                     .json()
                     .await?;
-
-                Ok(resp.obj.description)
+                Ok(strip_html(&resp.obj.description))
             }
             AssignmentType::Circular => {
                 let tok = TOKEN.get().context("TOKEN not initialized")?;
@@ -255,9 +254,10 @@ impl Assignment {
                     .context(format!("circular detail missing: {text}"))?;
                 let mut arr: Vec<RawCircularDtl> =
                     serde_json::from_str(&s).context("parsing circular detail")?;
-                arr.pop()
-                    .map(|c| c.description)
-                    .context("circular detail empty")
+                Ok(arr
+                    .pop()
+                    .map(|c| strip_html(&c.description))
+                    .context("empty")?)
             }
         }
     }
@@ -819,4 +819,10 @@ struct AssignmentDtlResponse {
 struct RawAttachment {
     #[serde(rename = "fileName")]
     file_name: String, // e.g. "366009-1.pdf"
+}
+pub(crate) fn strip_html(html: &str) -> String {
+    html2text::from_read(html.as_bytes(), usize::MAX) // width; MAX = don't hard-wrap
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
