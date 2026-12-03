@@ -1,6 +1,7 @@
 #![allow(non_snake_case, clippy::collapsible_else_if)]
 
 pub mod login;
+pub mod new_entab;
 use anyhow::{Context, Ok, Result};
 use crossterm::{
     cursor::{Hide, MoveLeft, MoveRight, MoveTo, MoveToColumn, MoveUp, RestorePosition, Show},
@@ -24,17 +25,40 @@ use std::{env, str::FromStr};
 use strum::EnumIter;
 use tl::{parse, ParserOptions};
 
+use crate::new_entab::{
+    CircularDtlResponse, CircularInput, CircularReq, RawCircularDtl, State, CLIENT, TOKEN,
+};
+
+#[derive(Deserialize)]
+struct CircularAttachResponse {
+    #[serde(rename = "circularAttachmentDetails", default)]
+    attachments: Vec<RawAttachment>,
+}
+
+const ATTACHMENT_BASE: &str = "https://<confirm-me>/";
+
+#[derive(Serialize)]
+#[allow(non_snake_case)]
+struct AssignmentDtlReq<'a> {
+    #[serde(rename = "UniqueID")]
+    unique_id: i64,
+    #[serde(rename = "Device")]
+    device: bool,
+    #[serde(rename = "Key")]
+    key: &'a str,
+}
+
 lazy_static! {
     static ref SESSION_ID_STAT: String = env::var("ENTAB_SESSION_ID")
-        .context("Missing ENTAB_SESSION_ID")
-        .unwrap();
+        //.context("Missing ENTAB_SESSION_ID")
+        .unwrap_or_default();
     static ref REQUEST_VERIFICATION_TOKEN_STAT: String =
         env::var("ENTAB_REQUEST_VERIFICATION_TOKEN")
-            .context("Missing ENTAB_REQUEST_VERIFICATION_TOKEN")
-            .unwrap();
+            //.context("Missing ENTAB_REQUEST_VERIFICATION_TOKEN")
+            .unwrap_or_default();
     static ref ASPXAUTH_STAT: String = env::var("ENTAB_ASPXAUTH")
-        .context("Missing ENTAB_ASPXAUTH")
-        .unwrap();
+        // .context("Missing ENTAB_ASPXAUTH")
+        .unwrap_or_default();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -46,7 +70,7 @@ pub struct Assignment {
     pub s_no: String,
 }
 
-pub async fn get_circular() -> Result<Vec<Assignment>> {
+pub async fn _get_circular() -> Result<Vec<Assignment>> {
     let SESSION_ID: String = SESSION_ID_STAT.clone();
     let REQUEST_VERIFICATION_TOKEN: String = REQUEST_VERIFICATION_TOKEN_STAT.clone();
     let ASPXAUTH: String = ASPXAUTH_STAT.clone();
@@ -150,160 +174,181 @@ impl Assignment {
         )
     }
     pub async fn get_details(&self, type_: AssignmentType) -> Result<String> {
-        let SESSION_ID: String = SESSION_ID_STAT.clone();
-        let REQUEST_VERIFICATION_TOKEN: String = REQUEST_VERIFICATION_TOKEN_STAT.clone();
-        let ASPXAUTH: String = ASPXAUTH_STAT.clone();
+        let tok = TOKEN.get().context("TOKEN not initialized")?;
+        let client = CLIENT.get().context("CLIENT not initialized")?;
+        match type_ {
+            AssignmentType::Homework => {
+                #[derive(Serialize)]
+                #[allow(non_snake_case)]
+                struct Req<'a> {
+                    UniqueID: i64,
+                    Device: bool,
+                    Key: &'a str,
+                }
 
-        let client = Client::new();
+                #[derive(Deserialize)]
+                struct Resp {
+                    #[serde(rename = "objAssignment")]
+                    obj: Obj,
+                }
+                #[derive(Deserialize)]
+                struct Obj {
+                    description: String,
+                }
 
-        let url = "https://www.lviscampuscare.org/Parent/GetAssignemtDetails";
+                let resp: Resp = client
+                    .post("https://prodapi.entab.org/api/SchoolOnline/GetAssignmentsDtl")
+                    .bearer_auth(&tok.token)
+                    .header("SchoolCode", "LVISGH")
+                    .header(header::ORIGIN, "https://entab.online")
+                    .header(header::REFERER, "https://entab.online/")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .json(&Req {
+                        UniqueID: self.id.parse()?,
+                        Device: false,
+                        Key: &tok.key,
+                    })
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                Ok(strip_html(&resp.obj.description))
+            }
+            AssignmentType::Circular => {
+                let tok = TOKEN.get().context("TOKEN not initialized")?;
 
-        let mut headers = header::HeaderMap::new();
-        headers.insert(
-            header::ACCEPT,
-            "application/json, text/javascript, */*; q=0.01"
-                .parse()
-                .unwrap(),
-        );
-        headers.insert(
-            header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded; charset=UTF-8"
-                .parse()
-                .unwrap(),
-        );
-        headers.insert(
-            header::ORIGIN,
-            "https://www.lviscampuscare.org".parse().unwrap(),
-        );
-        headers.insert(
-            header::REFERER,
-            "https://www.lviscampuscare.org/Parent/Assignment"
-                .parse()
-                .unwrap(),
-        );
-        headers.insert(header::USER_AGENT, "Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36".parse().unwrap());
-        headers.insert("x-requested-with", "XMLHttpRequest".parse().unwrap());
+                let body = CircularReq {
+                    flag: "GetCircularDetailsStudent", // was my guessed "GetCircularDtl"
+                    contentID: self.id.parse()?,
+                    cnType: "",
+                    seType: "",
+                    inputJson: CircularInput {
+                        title: "",
+                        description: "",
+                        cDate: "",
+                        dueDate: "",
+                        isCategorey: -1,
+                        detailValueID: "",
+                    },
+                    Device: false,
+                    Key: &tok.key,
+                };
 
-        let cookies = format!("ASP.NET_SessionId={}; chk=enable; __RequestVerificationToken={}; .ASPXAUTH={}; SchoolCode=11674", SESSION_ID, REQUEST_VERIFICATION_TOKEN, ASPXAUTH);
-        headers.insert(header::COOKIE, cookies.parse().unwrap());
+                let text = client
+                    .post("https://prodapi.entab.org/api/ParentPortal/GetPostCircular")
+                    .bearer_auth(&tok.token)
+                    .header("SchoolCode", "LVISGH")
+                    .header(header::ORIGIN, "https://entab.online")
+                    .header(header::REFERER, "https://entab.online/")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .json(&body)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?;
 
-        let mut form = HashMap::new();
-        let type_ = type_.to_string();
-        form.insert("frmDate", "");
-        form.insert("AssignType", &type_);
-        form.insert("toDate", "");
-        form.insert("Subject", "0");
-        form.insert("AssigID", self.id.as_str());
+                let resp: CircularDtlResponse = serde_json::from_str(&text)?;
 
-        let response = client
-            .post(url)
-            .headers(headers)
-            .form(&form)
-            .send()
-            .await?
-            .text()
-            .await
-            .context("Failed to get response")?;
-
-        let response: serde_json::Value =
-            serde_json::from_str(&response).context("Failed to parse response")?;
-        let data = response["Data"].as_array().unwrap()[0]["Assignment"]
-            .as_str()
-            .unwrap();
-        let parsed_table = parse(data, ParserOptions::default())?;
-        let mut out = String::new();
-        let parser = parsed_table.parser();
-        parsed_table.children().iter().for_each(|tag| {
-            let text = tag.get(parser).unwrap().inner_text(parser).to_string();
-            out.push_str(&text);
-            out.push_str("\r\n");
-        });
-
-        let attachments = response["Data"].as_array().unwrap()[3].as_array().unwrap();
-        let links = attachments.iter().map(|attachment| {
-            let filename = attachment["Attachment"].as_str().unwrap();
-            let url = format!("https://www.lviscampuscare.org/Assignment/{}", filename);
-            Link::new(filename.to_string(), url)
-        });
-        out.push_str("\r\n");
-        links.for_each(|link| {
-            out.push_str(link.url());
-            out.push('\t');
-        });
-        let out = out.clean_string();
-
-        Ok(out)
+                let s = resp
+                    .class_details
+                    .context(format!("circular detail missing: {text}"))?;
+                let mut arr: Vec<RawCircularDtl> =
+                    serde_json::from_str(&s).context("parsing circular detail")?;
+                Ok(arr
+                    .pop()
+                    .map(|c| strip_html(&c.description))
+                    .context("empty")?)
+            }
+        }
     }
 
-    pub async fn get_attachments(&self, _assignment: &Assignment) -> Result<Vec<Attachment>> {
-        let SESSION_ID: String = SESSION_ID_STAT.clone();
-        let REQUEST_VERIFICATION_TOKEN: String = REQUEST_VERIFICATION_TOKEN_STAT.clone();
-        let ASPXAUTH: String = ASPXAUTH_STAT.clone();
+    pub async fn get_attachments(&self, type_: AssignmentType) -> Result<Vec<Attachment>> {
+        let tok = TOKEN.get().expect("TOKEN not initialized");
+        let client = CLIENT.get().expect("Client not set");
+        match type_ {
+            AssignmentType::Circular => {
+                let body = CircularReq {
+                    flag: "GetCircularDetailsStudent",
+                    contentID: self.id.parse()?,
+                    cnType: "",
+                    seType: "",
+                    inputJson: CircularInput {
+                        title: "",
+                        description: "",
+                        cDate: "",
+                        dueDate: "",
+                        isCategorey: -1,
+                        detailValueID: "",
+                    },
+                    Device: false,
+                    Key: &tok.key,
+                };
 
-        let client = Client::new();
+                let resp: CircularAttachResponse = client
+                    .post("https://prodapi.entab.org/api/ParentPortal/GetPostCircular")
+                    .bearer_auth(&tok.token)
+                    .header("SchoolCode", "LVISGH")
+                    .header(header::ORIGIN, "https://entab.online")
+                    .header(header::REFERER, "https://entab.online/")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .json(&body)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
 
-        let url = "https://www.lviscampuscare.org/Parent/GetAssignemtDetails";
-
-        let mut headers = header::HeaderMap::new();
-        headers.insert(
-            header::ACCEPT,
-            "application/json, text/javascript, */*; q=0.01"
-                .parse()
-                .unwrap(),
-        );
-        headers.insert(
-            header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded; charset=UTF-8"
-                .parse()
-                .unwrap(),
-        );
-        headers.insert(
-            header::ORIGIN,
-            "https://www.lviscampuscare.org".parse().unwrap(),
-        );
-        headers.insert(
-            header::REFERER,
-            "https://www.lviscampuscare.org/Parent/Assignment"
-                .parse()
-                .unwrap(),
-        );
-        headers.insert(header::USER_AGENT, "Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36".parse().unwrap());
-        headers.insert("x-requested-with", "XMLHttpRequest".parse().unwrap());
-
-        let cookies = format!("ASP.NET_SessionId={}; chk=enable; __RequestVerificationToken={}; .ASPXAUTH={}; SchoolCode=11674", SESSION_ID, REQUEST_VERIFICATION_TOKEN, ASPXAUTH);
-        headers.insert(header::COOKIE, cookies.parse().unwrap());
-
-        let mut form = HashMap::new();
-        let type_ = self.type_.to_string();
-        form.insert("frmDate", "");
-        form.insert("AssignType", &type_);
-        form.insert("toDate", "");
-        form.insert("Subject", "0");
-        form.insert("AssigID", self.id.as_str());
-
-        let response = client
-            .post(url)
-            .headers(headers)
-            .form(&form)
-            .send()
-            .await?
-            .text()
-            .await
-            .context("Failed to get response")?;
-
-        let response: serde_json::Value =
-            serde_json::from_str(&response).context("Failed to parse response")?;
-
-        let attachments = response["Data"].as_array().unwrap()[3].as_array().unwrap();
-        let attachments = attachments.iter().map(|attachment| {
-            let filename = attachment["Attachment"].as_str().unwrap();
-            let url = format!("https://www.lviscampuscare.org/Assignment/{}", filename);
-            Attachment {
-                name: filename.to_string(),
-                url,
+                // Resolve each filename to a fresh presigned URL.
+                let mut out = Vec::with_capacity(resp.attachments.len());
+                for a in resp.attachments {
+                    out.push(Attachment { name: a.file_name });
+                }
+                Ok(out)
             }
-        });
-        Ok(attachments.collect::<Vec<_>>())
+            AssignmentType::Homework => {
+                #[derive(Serialize)]
+                #[allow(non_snake_case)]
+                struct Req<'a> {
+                    UniqueID: i64,
+                    Device: bool,
+                    Key: &'a str,
+                }
+
+                let resp: AssignmentDtlResponse = client
+                    .post("https://prodapi.entab.org/api/SchoolOnline/GetAssignmentsDtl")
+                    .bearer_auth(&tok.token)
+                    .header("SchoolCode", "LVISGH")
+                    .header(header::ORIGIN, "https://entab.online")
+                    .header(header::REFERER, "https://entab.online/")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .json(&Req {
+                        UniqueID: self.id.parse()?,
+                        Device: false,
+                        Key: &tok.key,
+                    })
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+
+                Ok(resp
+                    .attachments
+                    .into_iter()
+                    .map(|a| Attachment { name: a.file_name })
+                    .collect())
+            }
+        }
     }
 }
 
@@ -315,13 +360,14 @@ pub struct App {
     window_size: usize,
     mode: Modes,
     assignment_filter: String,
+    reqwest_state: State,
 }
 
 impl App {
-    pub async fn new(type_: AssignmentType) -> Self {
+    pub async fn new(type_: AssignmentType, reqwest_state: State) -> Self {
         let assignments = match type_ {
-            AssignmentType::Circular => get_circular().await.unwrap(),
-            AssignmentType::Homework => homework::get_hw().await.unwrap(),
+            AssignmentType::Circular => reqwest_state.get_circular().await.unwrap(),
+            AssignmentType::Homework => reqwest_state.get_hw().await.unwrap(),
         };
         let assignments = assignments
             .into_iter()
@@ -337,6 +383,7 @@ impl App {
         let (_, window_size) = terminal::size().unwrap();
         Self {
             assignments,
+            reqwest_state,
             selected_assignment,
             assignment_type: type_,
             window_start: 0,
@@ -489,11 +536,9 @@ impl App {
                 self.assignment_filter.pop();
                 self.print_table()?;
             }
-            event::KeyCode::Char(c) => {
-                if c.is_ascii() {
-                    self.assignment_filter.push(c);
-                    self.print_table()?;
-                }
+            event::KeyCode::Char(c) if c.is_ascii() => {
+                self.assignment_filter.push(c);
+                self.print_table()?;
             }
             _ => {}
         }
@@ -770,5 +815,52 @@ pub enum Modes {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Attachment {
     pub name: String,
-    pub url: String,
+}
+
+fn extract_attachments(resp: &serde_json::Value) -> Vec<Attachment> {
+    // If the payload is a stringified JSON array (as the other endpoints do),
+    // parse it first. Adjust "attachmentDtl" to the real key once you see it.
+    let arr: Vec<serde_json::Value> = resp
+        .get("attachmentDtl") // <-- confirm key name
+        .and_then(|v| v.as_str())
+        .and_then(|s| serde_json::from_str(s).ok())
+        .or_else(|| {
+            resp.get("attachmentDtl")
+                .and_then(|v| v.as_array().cloned())
+        })
+        .unwrap_or_default();
+
+    arr.iter()
+        .filter_map(|item| {
+            let name = item
+                .get("FileName")
+                .or_else(|| item.get("AttachFiles"))?
+                .as_str()?
+                .to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some(Attachment { name })
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct AssignmentDtlResponse {
+    #[serde(rename = "assignmentAttachmentDetails", default)]
+    attachments: Vec<RawAttachment>,
+    #[serde(rename = "attachmentPath", default)]
+    attachment_path: String, // e.g. "1127/Assignment"
+}
+
+#[derive(Deserialize)]
+struct RawAttachment {
+    #[serde(rename = "fileName")]
+    file_name: String, // e.g. "366009-1.pdf"
+}
+pub(crate) fn strip_html(html: &str) -> String {
+    html2text::from_read(html.as_bytes(), usize::MAX) // width; MAX = don't hard-wrap
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }

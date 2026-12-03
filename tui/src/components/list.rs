@@ -1,4 +1,5 @@
-use client_core::{Assignment, get_circular, homework};
+use client_core::new_entab::{CLIENT, State as LoginState, TOKEN};
+use client_core::Assignment;
 use color_eyre::Result;
 use crossterm::event::KeyCode;
 use futures::executor::block_on;
@@ -29,11 +30,16 @@ pub struct List {
     input: Input,
     assignment_type: client_core::AssignmentType,
     assignments: Vec<Assignment>,
+    reqwest_state: LoginState,
 }
 
 impl List {
     pub fn new() -> Self {
+        let token = TOKEN.get().expect("TOKEN not set").clone();
+        let client = CLIENT.get().expect("CLIENT not set").clone();
+        let state = LoginState::new(client, token);
         Self {
+            reqwest_state: state,
             mode: Mode::ListScreen,
             list: AssignmentList::default(),
             state: State::Normal,
@@ -87,8 +93,12 @@ impl Component for List {
             Action::AssignmentType(type_) => {
                 self.assignment_type = type_;
                 let assignments = match type_ {
-                    client_core::AssignmentType::Circular => block_on(get_circular()).unwrap(),
-                    client_core::AssignmentType::Homework => block_on(homework::get_hw()).unwrap(),
+                    client_core::AssignmentType::Circular => {
+                        block_on(self.reqwest_state.get_circular()).unwrap()
+                    }
+                    client_core::AssignmentType::Homework => {
+                        block_on(self.reqwest_state.get_hw()).unwrap()
+                    }
                 };
                 self.assignments = assignments.clone();
                 let assignment_list_items = assignments

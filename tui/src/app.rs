@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use client_core::AssignmentType;
+use client_core::{AssignmentType, new_entab::State};
 use color_eyre::Result;
 use crossterm::event::KeyEvent;
 use ratatui::prelude::Rect;
@@ -29,6 +29,7 @@ pub struct App {
     action_tx: mpsc::UnboundedSender<Action>,
     action_rx: mpsc::UnboundedReceiver<Action>,
     assignment_type: AssignmentType,
+    reqwest_state: State,
 }
 
 #[derive(
@@ -42,9 +43,10 @@ pub enum Mode {
 }
 
 impl App {
-    pub fn new(tick_rate: f64, frame_rate: f64) -> Result<Self> {
+    pub fn new(tick_rate: f64, frame_rate: f64, reqwest_state: State) -> Result<Self> {
         let (action_tx, action_rx) = mpsc::unbounded_channel();
         Ok(Self {
+            reqwest_state,
             tick_rate,
             frame_rate,
             components: vec![
@@ -166,8 +168,15 @@ impl App {
                 Action::Mode(mode) => self.mode = mode,
                 Action::AssignmentType(type_) => self.assignment_type = type_,
                 Action::StartZathura { ref attachment } => {
-                    let url = &attachment.url;
-                    let Ok(res) = reqwest::get(url).await else {
+                    let Ok(url) = self
+                        .reqwest_state
+                        .attachment_url(&attachment.name, &self.assignment_type.to_string())
+                        .await
+                    else {
+                        error!("Failed to get file url: {:?}", &attachment.name);
+                        continue;
+                    };
+                    let Ok(res) = reqwest::get(&url).await else {
                         error!("Failed to download file: {:?}", url);
                         continue;
                     };
@@ -186,10 +195,18 @@ impl App {
                         .output()?;
                 }
                 Action::StartDownload(ref attachments) => {
+                    let state = &self.reqwest_state;
                     for item in attachments {
-                        let url = &item.url;
                         let name = &item.name;
-                        let Ok(res) = reqwest::get(url).await else {
+                        let Ok(url) = state
+                            .attachment_url(name, &self.assignment_type.to_string())
+                            .await
+                        else {
+                            error!("Failed to get file url: {:?}", name);
+                            continue;
+                        };
+                        info!(?url, ?name);
+                        let Ok(res) = reqwest::get(&url).await else {
                             error!("Failed to download file: {:?}", url);
                             continue;
                         };
