@@ -342,7 +342,6 @@ impl Assignment {
                     .json()
                     .await?;
 
-                let path = resp.attachment_path.trim_matches('/');
                 Ok(resp
                     .attachments
                     .into_iter()

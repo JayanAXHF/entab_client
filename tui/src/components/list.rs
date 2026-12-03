@@ -1,5 +1,5 @@
 use client_core::new_entab::{CLIENT, State as LoginState, TOKEN};
-use client_core::{_get_circular, Assignment, homework};
+use client_core::Assignment;
 use color_eyre::Result;
 use crossterm::event::KeyCode;
 use futures::executor::block_on;
