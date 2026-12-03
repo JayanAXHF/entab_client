@@ -29,6 +29,12 @@ use crate::new_entab::{
     CircularDtlResponse, CircularInput, CircularReq, RawCircularDtl, State, CLIENT, TOKEN,
 };
 
+#[derive(Deserialize)]
+struct CircularAttachResponse {
+    #[serde(rename = "circularAttachmentDetails", default)]
+    attachments: Vec<RawAttachment>,
+}
+
 const ATTACHMENT_BASE: &str = "https://<confirm-me>/";
 
 #[derive(Serialize)]
@@ -262,47 +268,88 @@ impl Assignment {
         }
     }
 
-    pub async fn get_attachments(&self) -> Result<Vec<Attachment>> {
+    pub async fn get_attachments(&self, type_: AssignmentType) -> Result<Vec<Attachment>> {
         let tok = TOKEN.get().expect("TOKEN not initialized");
         let client = CLIENT.get().expect("Client not set");
+        match type_ {
+            AssignmentType::Circular => {
+                let body = CircularReq {
+                    flag: "GetCircularDetailsStudent",
+                    contentID: self.id.parse()?,
+                    cnType: "",
+                    seType: "",
+                    inputJson: CircularInput {
+                        title: "",
+                        description: "",
+                        cDate: "",
+                        dueDate: "",
+                        isCategorey: -1,
+                        detailValueID: "",
+                    },
+                    Device: false,
+                    Key: &tok.key,
+                };
 
-        #[derive(Serialize)]
-        #[allow(non_snake_case)]
-        struct Req<'a> {
-            UniqueID: i64,
-            Device: bool,
-            Key: &'a str,
+                let resp: CircularAttachResponse = client
+                    .post("https://prodapi.entab.org/api/ParentPortal/GetPostCircular")
+                    .bearer_auth(&tok.token)
+                    .header("SchoolCode", "LVISGH")
+                    .header(header::ORIGIN, "https://entab.online")
+                    .header(header::REFERER, "https://entab.online/")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .json(&body)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+
+                // Resolve each filename to a fresh presigned URL.
+                let mut out = Vec::with_capacity(resp.attachments.len());
+                for a in resp.attachments {
+                    out.push(Attachment { name: a.file_name });
+                }
+                Ok(out)
+            }
+            AssignmentType::Homework => {
+                #[derive(Serialize)]
+                #[allow(non_snake_case)]
+                struct Req<'a> {
+                    UniqueID: i64,
+                    Device: bool,
+                    Key: &'a str,
+                }
+
+                let resp: AssignmentDtlResponse = client
+                    .post("https://prodapi.entab.org/api/SchoolOnline/GetAssignmentsDtl")
+                    .bearer_auth(&tok.token)
+                    .header("SchoolCode", "LVISGH")
+                    .header(header::ORIGIN, "https://entab.online")
+                    .header(header::REFERER, "https://entab.online/")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "cross-site")
+                    .json(&Req {
+                        UniqueID: self.id.parse()?,
+                        Device: false,
+                        Key: &tok.key,
+                    })
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+
+                let path = resp.attachment_path.trim_matches('/');
+                Ok(resp
+                    .attachments
+                    .into_iter()
+                    .map(|a| Attachment { name: a.file_name })
+                    .collect())
+            }
         }
-
-        let resp: AssignmentDtlResponse = client
-            .post("https://prodapi.entab.org/api/SchoolOnline/GetAssignmentsDtl")
-            .bearer_auth(&tok.token)
-            .header("SchoolCode", "LVISGH")
-            .header(header::ORIGIN, "https://entab.online")
-            .header(header::REFERER, "https://entab.online/")
-            .header("Sec-Fetch-Dest", "empty")
-            .header("Sec-Fetch-Mode", "cors")
-            .header("Sec-Fetch-Site", "cross-site")
-            .json(&Req {
-                UniqueID: self.id.parse()?,
-                Device: false,
-                Key: &tok.key,
-            })
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-
-        let path = resp.attachment_path.trim_matches('/');
-        Ok(resp
-            .attachments
-            .into_iter()
-            .map(|a| Attachment {
-                url: format!("{ATTACHMENT_BASE}/{path}/{}", a.file_name),
-                name: a.file_name,
-            })
-            .collect())
     }
 }
 
@@ -769,7 +816,6 @@ pub enum Modes {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Attachment {
     pub name: String,
-    pub url: String,
 }
 
 fn extract_attachments(resp: &serde_json::Value) -> Vec<Attachment> {
@@ -795,14 +841,7 @@ fn extract_attachments(resp: &serde_json::Value) -> Vec<Attachment> {
             if name.is_empty() {
                 return None;
             }
-            // if the JSON gives a ready URL use it; else build it
-            let url = item
-                .get("FilePath")
-                .or_else(|| item.get("Attachment"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{ATTACHMENT_BASE}{name}"));
-            Some(Attachment { name, url })
+            Some(Attachment { name })
         })
         .collect()
 }

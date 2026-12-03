@@ -129,6 +129,53 @@ impl State {
             })
             .collect())
     }
+    pub async fn attachment_url(&self, file_name: &str, kind: &str) -> Result<String> {
+        let tok = TOKEN.get().context("TOKEN not initialized")?;
+
+        let resp: AttachUrlResp = self
+            .client
+            .post("https://prodapi.entab.org/api/LessonPlan/GetLessonPlanAttachmentBase64")
+            .bearer_auth(&tok.token)
+            .header("SchoolCode", "LVISGH")
+            .header(header::ORIGIN, "https://entab.online")
+            .header(header::REFERER, "https://entab.online/")
+            .header("Sec-Fetch-Dest", "empty")
+            .header("Sec-Fetch-Mode", "cors")
+            .header("Sec-Fetch-Site", "cross-site")
+            .json(&AttachUrlReq {
+                value: file_name,
+                r#type: kind,
+                Device: false,
+                Key: &tok.key,
+            })
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        if resp.result != "OK" {
+            anyhow::bail!("attachment url failed for {file_name}: {}", resp.error);
+        }
+        Ok(resp.url)
+    }
+}
+
+#[derive(Serialize)]
+#[allow(non_snake_case)]
+struct AttachUrlReq<'a> {
+    value: &'a str,  // file name, e.g. "367110-1.pdf"
+    r#type: &'a str, // "Assignment" | "Circular" | ...
+    Device: bool,
+    Key: &'a str,
+}
+
+#[derive(Deserialize)]
+struct AttachUrlResp {
+    #[serde(rename = "classDetails")]
+    url: String, // the presigned S3 URL
+    result: String,
+    error: String,
 }
 
 pub mod homework {

@@ -168,8 +168,15 @@ impl App {
                 Action::Mode(mode) => self.mode = mode,
                 Action::AssignmentType(type_) => self.assignment_type = type_,
                 Action::StartZathura { ref attachment } => {
-                    let url = &attachment.url;
-                    let Ok(res) = reqwest::get(url).await else {
+                    let Ok(url) = self
+                        .reqwest_state
+                        .attachment_url(&attachment.name, &self.assignment_type.to_string())
+                        .await
+                    else {
+                        error!("Failed to get file url: {:?}", &attachment.name);
+                        continue;
+                    };
+                    let Ok(res) = reqwest::get(&url).await else {
                         error!("Failed to download file: {:?}", url);
                         continue;
                     };
@@ -188,10 +195,18 @@ impl App {
                         .output()?;
                 }
                 Action::StartDownload(ref attachments) => {
+                    let state = &self.reqwest_state;
                     for item in attachments {
-                        let url = &item.url;
                         let name = &item.name;
-                        let Ok(res) = reqwest::get(url).await else {
+                        let Ok(url) = state
+                            .attachment_url(name, &self.assignment_type.to_string())
+                            .await
+                        else {
+                            error!("Failed to get file url: {:?}", name);
+                            continue;
+                        };
+                        info!(?url, ?name);
+                        let Ok(res) = reqwest::get(&url).await else {
                             error!("Failed to download file: {:?}", url);
                             continue;
                         };

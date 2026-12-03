@@ -1,6 +1,6 @@
 use std::cmp::max;
 
-use client_core::Assignment;
+use client_core::{Assignment, AssignmentType};
 use color_eyre::Result;
 use crossterm::event::KeyCode;
 use layout::Flex;
@@ -8,6 +8,7 @@ use ratatui::{prelude::*, widgets::*};
 
 use style::palette::tailwind::SLATE;
 use tokio::sync::mpsc::UnboundedSender;
+use tracing::info;
 use tui_scrollview::{ScrollView, ScrollViewState};
 
 use super::Component;
@@ -90,7 +91,14 @@ impl Component for Details {
             KeyCode::Char('b') | KeyCode::PageUp => self.scrollview_state.scroll_page_up(),
             KeyCode::Char('d') => {
                 if let Some(assignment) = &self.assignment {
-                    let attachments = futures::executor::block_on(assignment.get_attachments());
+                    let type_ = match assignment.type_.to_lowercase().as_str() {
+                        "circular" => AssignmentType::Circular,
+                        _ => AssignmentType::Homework,
+                    };
+                    info!(?type_);
+
+                    let attachments =
+                        futures::executor::block_on(assignment.get_attachments(type_));
                     if let Ok(attachments) = attachments {
                         self.command_tx
                             .clone()
